@@ -7,37 +7,15 @@ scheduled — grab one when it sounds fun.
 
 ## Quip message (`0x0202 SetQuip`)
 
-**Status:** idea — not implemented. `CmdSetQuip (0x0202)` is declared in
-`internal/pixels/encoder.go` but there is no encoder function, API or
-automation for it.
-
-**What it is:** a short one-liner stored in the printer's flash. The
-original BERG behavior: pressing the printer's button prints the stored
-**personality face + quip** — entirely from flash, no server contact
-(which is also why the bridge firmware only forwards
-`EVENT_HEARTBEAT`, `EVENT_DID_PRINT`, `EVENT_DID_POWER_ON` — the button
-never reaches the server).
-
-**Implementation sketch:**
-
-1. `pixels.EncodeQuip(pix []bool, width int, printID uint32) []byte`
-   — payload is presumably rendered-text pixels like the personality
-   message in `EncodePersonalityWithMessage`. Verify payload format
-   against the printer (try RLE pixels first; fall back to raw UTF-8
-   if the print comes out wrong).
-2. `Hub.PushQuip` in `internal/bridge` — mirror `PushPersonality`.
-3. `POST /quip` (plain text body) → render with the `htmlr` font
-   machinery → push. Store the quip PNG under `PersonalityDir` and
-   re-push on reconnect like the faces.
-4. `GET /quip` to show the current one.
-5. HA: a tiny automation (or the printer itself) that rotates the quip
-   daily — yesterday's sudoku solution, a countdown to the weekend,
-   the weather one-liner.
-
-**Prereq/verification:** press the printer's button first and confirm
-it prints the stored face (proving the flash-based flow works on this
-unit). If the button does something else, re-check the firmware dump
-(`berg-bridge-dump-master/`) before building.
+**Status:** implemented. `pixels.EncodeQuip` builds the payload,
+`Hub.PushQuip`/`Hub.SetQuip` push it, and the API exposes `POST /quip`
+(set text), `GET /quip` (current text) and `POST /quip/rotate` (random
+pick from `quips.txt`). Stored as `quip.png` + `quip.txt` under
+`PersonalityDir`, re-pushed on device connect. Automatic rotation runs
+on every device event (heartbeat/finished print), throttled to at most
+one push per hour. Payload format follows the personality slots (RLE
+pixels) — verify against the printer on first button press and fall
+back to raw UTF-8 if the print comes out wrong.
 
 **Related:** `0x0101 SetPersonalityWithMessage` (face + single message)
 is implemented in the encoder but not exposed by the API either; could

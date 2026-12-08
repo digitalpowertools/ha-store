@@ -3,6 +3,7 @@ package pixels
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"testing"
 )
 
@@ -78,6 +79,32 @@ func TestRLEBlackFirst(t *testing.T) {
 	if !bytes.Equal(encoded, want) {
 		t.Errorf("RLE blob:\n got  %x\n want %x", encoded, want)
 	}
+}
+
+func TestEncodeQuip(t *testing.T) {
+	// Structure mirrors the personality slots: command 0x0202, a single
+	// RLE-encoded image payload wrapped by encodePrinterMessage.
+	got := EncodeQuip(checkerboard2x2, 2, 7)
+	if code := binary.LittleEndian.Uint16(got[2:4]); code != CmdSetQuip {
+		t.Errorf("command code = %#x, want %#x", code, CmdSetQuip)
+	}
+	if id := binary.LittleEndian.Uint32(got[4:8]); id != 7 {
+		t.Errorf("print id = %d, want 7", id)
+	}
+	// Personality with the same image should share the pixel payload
+	// (bytes after the 16-byte printer-message header): quip's payload
+	// equals the first of the four personality slots.
+	personality := EncodePersonality(checkerboard2x2, checkerboard2x2, checkerboard2x2, checkerboard2x2, 2, 0)
+	n := 4 + quipPayloadLen(personality[16:]) // length prefix + pixel block
+	if !bytes.Equal(got[16:], personality[16:16+n]) {
+		t.Error("quip pixel payload differs from personality slot encoding")
+	}
+}
+
+// quipPayloadLen reads the length-prefixed payload block that starts
+// at the given offset (the "<IB" wrapper in encodePixels).
+func quipPayloadLen(b []byte) int {
+	return int(binary.LittleEndian.Uint32(b)) // header region + rle + 1
 }
 
 func TestTextRenderProducesPixels(t *testing.T) {

@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"math/rand"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,6 +39,10 @@ type Hub struct {
 	commandID    uint32
 	pendingPrint [][]byte // encoded binary payloads, queued while device is offline
 	printing     bool     // a job was sent and its DID_PRINT hasn't arrived yet
+
+	// lastQuipRotate throttles automatic quip rotation (heartbeat-
+	// triggered) to limit flash wear on the printer.
+	lastQuipRotate time.Time
 
 	// writeMu serializes all writes to the bridge websocket. The
 	// hub mutex is NOT held during writes (flushes can be slow), so
@@ -176,6 +182,7 @@ func (h *Hub) handleEvent(conn *websocket.Conn, env *envelope) {
 			}
 			h.flushPending(conn)
 			h.pushStoredPersonality(conn)
+			h.rotateQuip(false)
 		case "device_disconnect":
 			log.Printf("bridge: device %s disconnected", env.JSONPayload.DeviceAddress)
 		case "power_on":
@@ -211,6 +218,10 @@ func (h *Hub) handleEvent(conn *websocket.Conn, env *envelope) {
 		if wasPrinting && len(h.pendingPrint) > 0 {
 			h.flushPending(conn)
 		}
+		// The printer is idle now (heartbeat or finished print): a safe
+		// moment to swap the stored button-press quip. Throttled to at
+		// most once per hour to limit flash wear.
+		h.rotateQuip(false)
 
 	case "DeviceCommandResponse", "BridgeCommandResponse":
 		rc := -1
@@ -437,6 +448,114 @@ func (h *Hub) pushStoredPersonality(conn *websocket.Conn) {
 	}
 	log.Printf("personality: pushed stored personality to device %s (id %d)", h.deviceAddr, id)
 }
+
+// --- quip (button-press content, 0x0202 SetQuip) ---
+
+// Quip storage file names under PersonalityDir: the rendered message
+// pushed to the printer, the current quip text, and the rotation pool.
+const (
+	quipPNG     = "quip.png"
+	quipText    = "quip.txt"
+	quipPool    = "quips.txt"
+	quipMinWait = time.Hour
+)
+
+// PushQuip sends SetQuip (0x0202) with the given 1-bit image (width
+// pixels wide). Fails if the printer is offline.
+func (h *Hub) PushQuip(pix []bool, width int) error {
+	binary := pixels.EncodeQuip(pix, width, 0)
+	// SendBinary re-stamps the command id.
+	return h.SendBinary(binary)
+}
+
+// SetQuip renders the given text, pushes it to the printer, and stores
+// the rendered PNG plus the raw text so the quip survives restarts and
+// is re-pushed on device connect.
+func (h *Hub) SetQuip(text string) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return errors.New("quip: empty text")
+	}
+	png, err := pixels.TextPNG(text)
+	if err != nil {
+		return fmt.Errorf("quip: render: %w", err)
+	}
+	pix, width, err := pixels.FromImage(png)
+	if err != nil {
+		return fmt.Errorf("quip: encode: %w", err)
+	}
+	pix, width = pixels.PadWidth(pix, width, pixels.PaperWidth)
+	if err := h.PushQuip(pix, width); err != nil {
+		return err
+	}
+	if h.cfg.PersonalityDir != "" {
+		if err := os.MkdirAll(h.cfg.PersonalityDir, 0o755); err != nil {
+			return fmt.Errorf("quip: create personality dir: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(h.cfg.PersonalityDir, quipPNG), png, 0o644); err != nil {
+			log.Printf("quip: store %s: %v", quipPNG, err)
+		}
+		if err := os.WriteFile(filepath.Join(h.cfg.PersonalityDir, quipText), []byte(text), 0o644); err != nil {
+			log.Printf("quip: store %s: %v", quipText, err)
+		}
+	}
+	log.Printf("quip: pushed %q", text)
+	return nil
+}
+
+// CurrentQuip returns the text of the currently stored quip, if any.
+func (h *Hub) CurrentQuip() (string, error) {
+	if h.cfg.PersonalityDir == "" {
+		return "", errors.New("personality storage not configured")
+	}
+	data, err := os.ReadFile(filepath.Join(h.cfg.PersonalityDir, quipText))
+	return string(data), err
+}
+
+// rotateQuip picks a random line from quips.txt (one quip per line, #
+// comments allowed) and pushes it as the stored button-press quip.
+// When force is false, rotation is throttled to one push per
+// quipMinWait so heartbeat-triggered calls don't hammer the flash.
+// Missing files are silently ignored; returns whether a quip was pushed.
+func (h *Hub) rotateQuip(force bool) bool {
+	if h.cfg.PersonalityDir == "" {
+		return false
+	}
+	h.mu.Lock()
+	if !force && time.Since(h.lastQuipRotate) < quipMinWait {
+		h.mu.Unlock()
+		return false
+	}
+	h.mu.Unlock()
+
+	data, err := os.ReadFile(filepath.Join(h.cfg.PersonalityDir, quipPool))
+	if err != nil {
+		return false // no pool configured
+	}
+	var lines []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
+		return false
+	}
+	text := lines[rand.Intn(len(lines))]
+
+	h.mu.Lock()
+	h.lastQuipRotate = time.Now()
+	h.mu.Unlock()
+
+	if err := h.SetQuip(text); err != nil {
+		log.Printf("quip: rotate failed: %v", err)
+		return false
+	}
+	return true
+}
+
+// RotateQuip pushes a random quip immediately (API entry point).
+func (h *Hub) RotateQuip() bool { return h.rotateQuip(true) }
 
 func (h *Hub) deviceCommand(deviceAddr string, binary []byte, id uint32) map[string]any {
 	return map[string]any{

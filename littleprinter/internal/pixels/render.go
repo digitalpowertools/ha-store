@@ -244,6 +244,17 @@ func FromTextBubble(text string, size float64) (pix []bool, width int, err error
 	return FromImage(encodePNG(canvas))
 }
 
+// TextPNG renders text to a PNG (paper-width canvas) for storage —
+// used to persist rendered quips so they can be re-pushed on
+// reconnect via the normal FromImage path.
+func TextPNG(text string) ([]byte, error) {
+	img, err := renderTextImage(text, DefaultTextSize, PaperWidth-2*TextMargin)
+	if err != nil {
+		return nil, err
+	}
+	return encodePNG(img), nil
+}
+
 // contentBBox returns the smallest rectangle containing all non-white
 // pixels of img.
 func contentBBox(img *image.RGBA) image.Rectangle {

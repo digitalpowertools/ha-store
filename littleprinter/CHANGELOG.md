@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.5.1
+
+- **New: button-press quips (`SetQuip` 0x0202).** Pressing the
+  printer's button now prints the stored personality face plus a quip
+  stored in flash — no server contact, like the original BERG
+  behavior. `POST /quip` sets it, `GET /quip` reads it, and
+  `POST /quip/rotate` pushes a random pick from `quips.txt` (one quip
+  per line, in the personality dir). Automatic rotation runs on
+  printer activity, throttled to once per hour.
+- Note: the quip payload format is unverified against hardware; if the
+  button print comes out garbled, compare `EncodeQuip` against the
+  firmware dump.
+
 ## 1.5.0
 
 - **New: MCP server.** The add-on now exposes a Model Context Protocol

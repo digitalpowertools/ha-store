@@ -44,6 +44,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /personality", s.handlePersonalityUpload)
 	mux.HandleFunc("POST /personality/push", s.handlePersonalityPush)
 	mux.HandleFunc("GET /personality", s.handlePersonalityStatus)
+	mux.HandleFunc("POST /quip", s.handleQuipSet)
+	mux.HandleFunc("POST /quip/rotate", s.handleQuipRotate)
+	mux.HandleFunc("GET /quip", s.handleQuipGet)
 	// The BERG Cloud Bridge is hard-coded to connect to /api/v1/connection
 	// (any path in its configured server URL is ignored). /bridge is the
 	// documented alias.
@@ -389,6 +392,51 @@ func (s *Server) handlePersonalityStatus(w http.ResponseWriter, r *http.Request)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"stored": stored})
+}
+
+// --- quip (button-press content) ---
+
+// handleQuipSet sets the quip printed when the button is pressed
+// (SetQuip 0x0202, stored in the printer's flash). Accepts the text as
+// the request body (text/plain) or a ?text= query param.
+func (s *Server) handleQuipSet(w http.ResponseWriter, r *http.Request) {
+	text := r.URL.Query().Get("text")
+	if text == "" {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+		if err != nil {
+			http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		text = string(body)
+	}
+	if err := s.hub.SetQuip(text); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "pushed"})
+}
+
+// handleQuipGet returns the currently stored quip text.
+func (s *Server) handleQuipGet(w http.ResponseWriter, r *http.Request) {
+	text, err := s.hub.CurrentQuip()
+	if err != nil {
+		http.Error(w, "no stored quip: "+err.Error(), http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte(text))
+}
+
+// handleQuipRotate pushes a random quip from quips.txt (one per line,
+// # comments allowed) in the personality directory, ignoring the throttle.
+func (s *Server) handleQuipRotate(w http.ResponseWriter, r *http.Request) {
+	if !s.hub.RotateQuip() {
+		http.Error(w, "no quip pool (quips.txt in personality dir) or printer offline", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "pushed"})
 }
 
 type statusResponse struct {

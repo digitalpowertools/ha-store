@@ -222,6 +222,17 @@ func PadWidth(pix []bool, width, target int) ([]bool, int) {
 	return out, target
 }
 
+// EncodeQuip builds the binary_payload for SetQuip (0x0202): a single
+// message stored in the printer's flash and printed (alongside the
+// stored personality face) when the button is pressed — entirely from
+// flash, no server contact. The payload format mirrors the personality
+// slots (rendered RLE pixels); if prints come out wrong, compare
+// against the firmware dump before falling back to raw UTF-8.
+func EncodeQuip(pix []bool, width int, printID uint32) []byte {
+	pixelCount, rle := RLEFromBW(pix, width)
+	return encodePrinterMessage(CmdSetQuip, encodePixels(pixelCount, rle), printID)
+}
+
 // EncodePersonalityWithMessage builds SetPersonalityWithMessage (0x0101):
 // the personality images followed by a single message.
 func EncodePersonalityWithMessage(face, nothing, noBridge, noInternet, message []bool, width int, printID uint32) []byte {
