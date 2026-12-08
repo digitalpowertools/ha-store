@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.2
+
+- **New: MCP quip tools.** The MCP server gains `set_quip`, `get_quip`,
+  and `rotate_quip`, so agents can manage the button-press quip via
+  tool calls. (README also gains the previously missing
+  `print_nonogram` row.)
+
 ## 1.5.1
 
 - **New: button-press quips (`SetQuip` 0x0202).** Pressing the

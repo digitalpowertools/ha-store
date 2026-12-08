@@ -258,6 +258,10 @@ Exposed tools:
 | `print_text` | Plain text; optional `bubble` (speech balloon) and `face` |
 | `print_html` | The HTML subset described above |
 | `print_sudoku` | `difficulty`, `date` (YYYY-MM-DD), `solution`, `face` |
+| `print_nonogram` | `difficulty`, `date`, `solution`, `face` |
+| `set_quip` | Set the button-press quip (`text`) |
+| `get_quip` | Read the current button-press quip |
+| `rotate_quip` | Push a random quip from the pool |
 | `printer_status` | Bridge/device connection state, queued prints |
 
 Smoke test with raw JSON-RPC:

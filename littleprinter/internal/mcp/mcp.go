@@ -119,6 +119,27 @@ func toolDefs() []toolDefinition {
 			Description: "Get the Little Printer connection status (bridge connected, device connected, queued prints).",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
+		{
+			Name:        "set_quip",
+			Description: "Set the quip printed when the Little Printer's button is pressed (stored in the printer's flash alongside the personality face). A short one-liner works best.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"text": map[string]any{"type": "string", "description": "The quip text"},
+				},
+				"required": []string{"text"},
+			},
+		},
+		{
+			Name:        "get_quip",
+			Description: "Get the currently stored button-press quip.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "rotate_quip",
+			Description: "Push a random quip from the stored quip pool (quips.txt in the personality dir) as the button-press quip, immediately.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
 	}
 }
 
@@ -277,6 +298,27 @@ func (s *Server) callTool(name string, args json.RawMessage) (string, bool) {
 		}
 		res, _ := s.printPixels(pix, width, b("face"))
 		return fmt.Sprintf("%s (puzzle #%d, %s %dx%d)", res, nonogram.PuzzleNumber(date), diff.Name, diff.Size, diff.Size), false
+	case "set_quip":
+		text := str("text")
+		if text == "" {
+			return "text is required", true
+		}
+		if err := s.hub.SetQuip(text); err != nil {
+			return "set quip: " + err.Error(), true
+		}
+		return "Quip set. The button now prints: " + text, false
+	case "get_quip":
+		text, err := s.hub.CurrentQuip()
+		if err != nil {
+			return "no stored quip: " + err.Error(), true
+		}
+		return text, false
+	case "rotate_quip":
+		if !s.hub.RotateQuip() {
+			return "no quip pool (quips.txt in the personality dir) or printer offline", true
+		}
+		text, _ := s.hub.CurrentQuip()
+		return "Quip rotated. The button now prints: " + text, false
 	case "printer_status":
 		st := s.hub.Status()
 		out := map[string]any{
