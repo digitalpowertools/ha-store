@@ -121,6 +121,23 @@ curl -X POST 'http://<ha-host>:8080/print/sudoku?solution=1&date=2026-11-19'  # 
 Query params: `difficulty=easy|medium|hard` (default medium),
 `date=YYYY-MM-DD`, `solution=1`.
 
+## Daily nonogram
+
+`POST /print/nonogram` works the same way: a daily nonogram (picross)
+puzzle, deterministic per date and difficulty, with a guaranteed
+unique solution (verified by line-solving before it's accepted).
+Sizes: easy 5×5, medium 6×6, hard 7×7 — 7×7 fills the 384px paper
+about as tightly as a sudoku.
+
+```bash
+curl -X POST 'http://<ha-host>:8080/print/nonogram?difficulty=easy'
+curl 'http://<ha-host>:8080/nonogram.png' -o today.png   # preview, no print
+curl -X POST 'http://<ha-host>:8080/print/nonogram?solution=1&date=2026-11-19'
+```
+
+Query params: `difficulty=easy|medium|hard` (default medium),
+`date=YYYY-MM-DD`, `solution=1`.
+
 Example HA automation (see `examples/` for a full morning report):
 
 ```yaml
@@ -226,6 +243,51 @@ automatically (the buffer is up to 10000px tall):
 - **Charts:** any PNG can be inlined as a base64 data URI — generate one
   with the **apexcharts-card → camera snapshot** trick or a small script
   that renders `history_stats` data.
+
+## MCP (agent access)
+
+The add-on exposes a [Model Context Protocol](https://modelcontextprotocol.io)
+server at `/mcp` (streamable HTTP), sharing the same bridge hub as the HTTP
+API — queued prints and personality faces behave identically. This lets AI
+agents print via tool calls instead of hand-rolled curl commands.
+
+Exposed tools:
+
+| Tool | Description |
+|---|---|
+| `print_text` | Plain text; optional `bubble` (speech balloon) and `face` |
+| `print_html` | The HTML subset described above |
+| `print_sudoku` | `difficulty`, `date` (YYYY-MM-DD), `solution`, `face` |
+| `printer_status` | Bridge/device connection state, queued prints |
+
+Smoke test with raw JSON-RPC:
+
+```bash
+curl -s -X POST http://<ha-host>:8080/mcp \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+curl -s -X POST http://<ha-host>:8080/mcp \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call",
+       "params":{"name":"print_text","arguments":{"text":"hello from mcp","face":false}}}'
+```
+
+To use it from [OpenCode](https://opencode.ai), add a remote server to the
+config:
+
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "littleprinter": {
+        "type": "remote",
+        "url": "http://<ha-host>.tailxxxx.ts.net:8080/mcp"
+      }
+    }
+  }
+}
+```
+
+The endpoint is unauthenticated like the rest of the API — keep it on the
+tailnet/LAN only.
 
 ## Notes
 

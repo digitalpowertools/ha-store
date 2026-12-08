@@ -14,6 +14,8 @@ import (
 	"littleprinter/internal/bridge"
 	"littleprinter/internal/config"
 	"littleprinter/internal/htmlr"
+	"littleprinter/internal/mcp"
+	"littleprinter/internal/nonogram"
 	"littleprinter/internal/pixels"
 	"littleprinter/internal/sudoku"
 	"littleprinter/internal/web"
@@ -35,6 +37,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /print/sudoku", s.handleSudokuPrint)
 	mux.HandleFunc("GET /print/sudoku", s.handleSudokuPrint) // convenience: GET also prints
 	mux.HandleFunc("GET /sudoku.png", s.handleSudokuPNG)
+	mux.HandleFunc("POST /print/nonogram", s.handleNonogramPrint)
+	mux.HandleFunc("GET /print/nonogram", s.handleNonogramPrint) // convenience: GET also prints
+	mux.HandleFunc("GET /nonogram.png", s.handleNonogramPNG)
 	mux.HandleFunc("GET /status", s.handleStatus)
 	mux.HandleFunc("POST /personality", s.handlePersonalityUpload)
 	mux.HandleFunc("POST /personality/push", s.handlePersonalityPush)
@@ -48,6 +53,11 @@ func (s *Server) Routes() http.Handler {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
+	// MCP endpoint so agents can print via tool calls (same hub as the
+	// HTTP API: queued prints and personality behave identically).
+	mcpSrv := mcp.New(s.cfg, s.hub)
+	mux.HandleFunc("POST /mcp", mcpSrv.HandleMCP)
+	mux.HandleFunc("GET /mcp", mcpSrv.HandleMCP)
 	return mux
 }
 
@@ -126,6 +136,79 @@ func (s *Server) handleSudokuPNG(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "image/png")
 	_, _ = w.Write(sudoku.RenderPNG(&grid, date, diff.Name, solution))
+}
+
+// handleNonogramPrint generates and prints the daily nonogram. The
+// puzzle is derived from the date (and difficulty), so it is
+// deterministic: same day, same puzzle. Optional query params:
+// difficulty=easy|medium|hard (5/6/7 cells),
+// date=YYYY-MM-DD (for reprints), solution=1 (print the solution).
+func (s *Server) handleNonogramPrint(w http.ResponseWriter, r *http.Request) {
+	diff, date, solution, ok := nonogramParams(w, r)
+	if !ok {
+		return
+	}
+	p := nonogram.Generate(nonogram.SeedFor(date, diff.Name), diff.Size)
+	pix, width, err := pixels.FromImage(nonogram.RenderPNG(p, date, diff.Name, solution))
+	if err != nil {
+		http.Error(w, "render: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	withFace := r.URL.Query().Get("face") != "no"
+	sent, id, err := s.hub.Print(pix, width, withFace)
+	if err != nil {
+		http.Error(w, "send: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	status := "sent"
+	if !sent {
+		status = "queued"
+	}
+	log.Printf("api: nonogram date=%s difficulty=%s solution=%v id=%d status=%s",
+		date, diff.Name, solution, id, status)
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"status":     status,
+		"id":         id,
+		"date":       date,
+		"difficulty": diff.Name,
+		"size":       diff.Size,
+		"puzzle":     nonogram.PuzzleNumber(date),
+	})
+}
+
+// handleNonogramPNG serves the daily nonogram as a PNG (for previews
+// in the web UI or debugging) — nothing is printed.
+func (s *Server) handleNonogramPNG(w http.ResponseWriter, r *http.Request) {
+	diff, date, solution, ok := nonogramParams(w, r)
+	if !ok {
+		return
+	}
+	p := nonogram.Generate(nonogram.SeedFor(date, diff.Name), diff.Size)
+	w.Header().Set("Content-Type", "image/png")
+	_, _ = w.Write(nonogram.RenderPNG(p, date, diff.Name, solution))
+}
+
+// nonogramParams parses the query params shared by the nonogram print
+// and preview handlers. Writes an error response and returns false on
+// bad input.
+func nonogramParams(w http.ResponseWriter, r *http.Request) (diff nonogram.Difficulty, date string, solution bool, ok bool) {
+	q := r.URL.Query()
+	diff, err := nonogram.DifficultyByName(q.Get("difficulty"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return diff, "", false, false
+	}
+	date = q.Get("date")
+	if date == "" {
+		date = time.Now().Format("2006-01-02")
+	} else if _, err := time.Parse("2006-01-02", date); err != nil {
+		http.Error(w, "invalid date (want YYYY-MM-DD): "+err.Error(), http.StatusBadRequest)
+		return diff, "", false, false
+	}
+	return diff, date, q.Get("solution") == "1", true
 }
 
 // handlePrint accepts a print job.

@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.5.0
+
+- **New: MCP server.** The add-on now exposes a Model Context Protocol
+  endpoint at `/mcp` (streamable HTTP) so agents can print via tool
+  calls: `print_text`, `print_html`, `print_sudoku`, and
+  `printer_status`. It shares the bridge hub with the HTTP API, so
+  queued prints and personality faces behave identically. See the
+  README's "MCP (agent access)" section.
+- **New: daily nonograms.** `POST /print/nonogram` prints a picross
+  puzzle, deterministic per date and difficulty (easy 5×5, medium 6×6,
+  hard 7×7), unique-solution verified. `GET /nonogram.png` previews
+  without printing, `solution=1` prints the solved grid, and the MCP
+  server gains a matching `print_nonogram` tool.
+
+- **New: MCP server.** The add-on now exposes a Model Context Protocol
+  endpoint at `/mcp` (streamable HTTP) so agents can print via tool
+  calls: `print_text`, `print_html`, `print_sudoku`, and
+  `printer_status`. It shares the bridge hub with the HTTP API, so
+  queued prints and personality faces behave identically. See the
+  README's "MCP (agent access)" section.
+
 ## 1.4.2
 
 - **Fix: add-on crash on concurrent prints.** Event-driven queue
