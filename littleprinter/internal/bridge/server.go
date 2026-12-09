@@ -348,25 +348,31 @@ func (h *Hub) write(conn *websocket.Conn, msg any) error {
 	return conn.WriteJSON(msg)
 }
 
-// flushPending sends queued prints when the device comes online.
+// flushPending sends one queued print when the device signals it is
+// idle again. The printer prints one command at a time and silently
+// drops overlapping ones, so at most one job is flushed per event;
+// h.printing is set so further jobs stay queued until the next
+// device event.
 func (h *Hub) flushPending(conn *websocket.Conn) {
 	h.mu.Lock()
-	var jobs [][]byte
-	jobs = append(jobs, h.pendingPrint...)
-	h.pendingPrint = nil
+	if len(h.pendingPrint) == 0 {
+		h.mu.Unlock()
+		return
+	}
+	binary := h.pendingPrint[0]
+	h.pendingPrint = h.pendingPrint[1:]
+	h.printing = true
 	h.mu.Unlock()
 
-	for _, binary := range jobs {
-		id := h.nextCommandID()
-		// Re-stamp the command id (EncodePrint embeds it for acks).
-		binary = rewriteCommandID(binary, id)
-		msg := h.deviceCommand(h.deviceAddr, binary, id)
-		if err := h.write(conn, msg); err != nil {
-			log.Printf("print: failed to flush queued job: %v", err)
-			return
-		}
-		log.Printf("print: flushed queued job to device %s (id %d)", h.deviceAddr, id)
+	id := h.nextCommandID()
+	// Re-stamp the command id (EncodePrint embeds it for acks).
+	binary = rewriteCommandID(binary, id)
+	msg := h.deviceCommand(h.deviceAddr, binary, id)
+	if err := h.write(conn, msg); err != nil {
+		log.Printf("print: failed to flush queued job: %v", err)
+		return
 	}
+	log.Printf("print: flushed queued job to device %s (id %d)", h.deviceAddr, id)
 }
 
 // personality image slots, in wire order (sirius's SetPersonality
