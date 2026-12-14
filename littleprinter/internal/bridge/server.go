@@ -38,6 +38,7 @@ type Hub struct {
 	lastSeen     time.Time
 	commandID    uint32
 	pendingPrint [][]byte // encoded binary payloads, queued while device is offline
+	printingID   uint32   // command id of the in-flight print, if printing
 	printing     bool     // a job was sent and its DID_PRINT hasn't arrived yet
 
 	// lastQuipRotate throttles automatic quip rotation (heartbeat-
@@ -194,9 +195,9 @@ func (h *Hub) handleEvent(conn *websocket.Conn, env *envelope) {
 	case "DeviceEvent":
 		// The binary payload starts with <HII>: event code, command
 		// id, payload length. We log the code so DID_PRINT's value can
-		// be identified from the logs; any device event also proves the
-		// printer is alive, so a print sent but not yet finished may
-		// now have completed.
+		// be identified from the logs. Note that events (heartbeats
+		// included) can arrive while a print is still running, so they
+		// are not a reliable "job finished" signal.
 		if env.BinaryPayload != "" {
 			if raw, err := base64.StdEncoding.DecodeString(env.BinaryPayload); err == nil && len(raw) >= 2 {
 				code := binary.LittleEndian.Uint16(raw[:2])
@@ -207,17 +208,12 @@ func (h *Hub) handleEvent(conn *websocket.Conn, env *envelope) {
 		} else {
 			log.Printf("bridge: device event (device %s)", env.DeviceAddress)
 		}
-		// A device event (heartbeat/did_print/power_on) means the
-		// previous job is no longer blocking: the printer prints one
-		// command at a time and silently drops overlapping ones, so
-		// back-to-back prints must be queued until the paper moves.
-		h.mu.Lock()
-		wasPrinting := h.printing
-		h.printing = false
-		h.mu.Unlock()
-		if wasPrinting && len(h.pendingPrint) > 0 {
-			h.flushPending(conn)
-		}
+		// Device events (heartbeats, short-lived events) do NOT clear
+		// the printing flag: they can arrive while a print is still
+		// running, and flushing on them sends the next job into a busy
+		// printer, which rejects it (return code 48). The authoritative
+		// "previous job is no longer blocking" signal is the command
+		// response for the in-flight print (see below).
 		// The printer is idle now (heartbeat or finished print): a safe
 		// moment to swap the stored button-press quip. Throttled to at
 		// most once per hour to limit flash wear.
@@ -229,6 +225,20 @@ func (h *Hub) handleEvent(conn *websocket.Conn, env *envelope) {
 			rc = *env.ReturnCode
 		}
 		log.Printf("bridge: command response id=%d return_code=%d", env.CommandID, rc)
+		// A response for the in-flight print means the command is
+		// finished (return_code 0) or was rejected outright (non-zero,
+		// e.g. 48 when the device was busy): either way the printer is
+		// no longer blocked and the next queued job may go out.
+		h.mu.Lock()
+		wasPrinting := h.printing && env.CommandID == h.printingID
+		if wasPrinting {
+			h.printing = false
+			h.printingID = 0
+		}
+		h.mu.Unlock()
+		if wasPrinting && len(h.pendingPrint) > 0 {
+			h.flushPending(conn)
+		}
 
 	case "BridgeLog":
 		// ignore
@@ -323,13 +333,14 @@ func (h *Hub) Print(pix []bool, width int, withFace bool) (sent bool, id uint32,
 	}
 	if h.printing {
 		// The printer prints one command at a time; a second command
-		// sent while paper is moving is silently dropped. Queue and
-		// flush on the next device event (DID_PRINT or heartbeat).
+		// sent while paper is moving is rejected. Queue and flush when
+		// the in-flight job's command response arrives.
 		h.pendingPrint = append(h.pendingPrint, binary)
 		log.Printf("print: device busy, queued (id %d)", id)
 		return false, id, nil
 	}
 	h.printing = true
+	h.printingID = id
 
 	msg := h.deviceCommand(h.deviceAddr, binary, id)
 	if err := h.write(h.conn, msg); err != nil {
@@ -348,11 +359,11 @@ func (h *Hub) write(conn *websocket.Conn, msg any) error {
 	return conn.WriteJSON(msg)
 }
 
-// flushPending sends one queued print when the device signals it is
-// idle again. The printer prints one command at a time and silently
-// drops overlapping ones, so at most one job is flushed per event;
-// h.printing is set so further jobs stay queued until the next
-// device event.
+// flushPending sends one queued print when the printer is idle again.
+// The printer prints one command at a time and silently rejects
+// overlapping ones, so at most one job is flushed; h.printing stays
+// set until that job's command response arrives, when the next job
+// (if any) is flushed.
 func (h *Hub) flushPending(conn *websocket.Conn) {
 	h.mu.Lock()
 	if len(h.pendingPrint) == 0 {
@@ -367,6 +378,7 @@ func (h *Hub) flushPending(conn *websocket.Conn) {
 	id := h.nextCommandID()
 	// Re-stamp the command id (EncodePrint embeds it for acks).
 	binary = rewriteCommandID(binary, id)
+	h.printingID = id
 	msg := h.deviceCommand(h.deviceAddr, binary, id)
 	if err := h.write(conn, msg); err != nil {
 		log.Printf("print: failed to flush queued job: %v", err)
