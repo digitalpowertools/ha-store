@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.5.4
+
+- **Fixed: queued prints flushed too early.** The busy flag was cleared
+  on *any* device event, but heartbeats and short-lived event codes
+  arrive while a print is still running — so the next queued job was
+  flushed into a busy printer and rejected (return code 48). The hub
+  now tracks the in-flight command id and flushes the next queued job
+  only when that command's response arrives (rc=0 finished, non-zero
+  rejected).
+
+## 1.5.3
+
+- **Fixed: back-to-back queued prints dropped.** `flushPending` sent
+  every queued job in one go; the printer prints one command at a time
+  and silently drops overlapping ones, so all but the first were lost.
+  Now one job is flushed per idle signal, with the busy flag set until
+  the printer is free again.
+
 ## 1.5.2
 
 - **New: MCP quip tools.** The MCP server gains `set_quip`, `get_quip`,
